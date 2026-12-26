@@ -141,6 +141,63 @@ def validate_target(ra, dec):
         raise BjdError(f"--dec {dec} is outside [-90, 90] degrees.")
 
 
+def _row_coordinate(values, name):
+    """Validate one per-row target coordinate column (degrees, ICRS).
+
+    Returns a float array. A missing (masked), non-numeric or non-finite
+    value is a user error that names the row: a silently dropped or
+    misread coordinate would change that row's correction.
+    """
+    mask = getattr(values, "mask", None)
+    if mask is not None:
+        try:
+            masked = np.asarray(mask, dtype=bool).reshape(-1)
+        except Exception:
+            masked = None
+        if masked is not None and bool(np.any(masked)):
+            row = int(np.flatnonzero(masked)[0]) + 1
+            raise BjdError(f"row {row} has a missing {name} coordinate; "
+                           "fix or remove that row first.")
+    out = []
+    for index, value in enumerate(values):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise BjdError(f"row {index + 1} has a non-numeric {name} "
+                           f"coordinate (got {str(value)!r}); every row "
+                           "needs a number in degrees.")
+        if not np.isfinite(number):
+            raise BjdError(f"row {index + 1} has a missing or non-finite "
+                           f"{name} coordinate; fix or remove that row "
+                           "first.")
+        out.append(number)
+    return np.asarray(out, dtype=float)
+
+
+def validate_row_targets(ra_values, dec_values):
+    """Validate per-row RA/Dec columns (degrees, ICRS).
+
+    Returns (ra, dec) float arrays. Every bad row is refused with its
+    one-based data row number, so the user can go straight to it.
+    """
+    ra = _row_coordinate(ra_values, "RA")
+    dec = _row_coordinate(dec_values, "Dec")
+    if ra.size != dec.size:
+        raise BjdError("the RA and Dec columns have different numbers of "
+                       f"rows ({ra.size} and {dec.size}); they must match.")
+    if ra.size == 0:
+        raise BjdError("the target coordinate columns are empty: nothing "
+                       "to convert.")
+    for index in range(ra.size):
+        if not 0.0 <= ra[index] < 360.0:
+            raise BjdError(f"row {index + 1}: RA {ra[index]} is outside "
+                           "[0, 360) degrees.")
+        if not -90.0 <= dec[index] <= 90.0:
+            raise BjdError(f"row {index + 1}: Dec {dec[index]} is outside "
+                           "[-90, 90] degrees.")
+    return ra, dec
+
+
 def _mid_exposure_seconds(values):
     """Validate a per-row exposure column (seconds); return a float array.
 
@@ -176,13 +233,16 @@ def _mid_exposure_seconds(values):
 
 
 def to_bjd_tdb(values, fmt, scale, ra_deg, dec_deg, location,
-               mid_exposure_s=None):
+               mid_exposure_s=None, ra_col_values=None, dec_col_values=None):
     """Convert an array of times to BJD_TDB.
 
     ``values`` is a sequence of floats for fmt jd/mjd, or strings for iso.
     When ``mid_exposure_s`` is given, it is a per-row exposure time in
     seconds and each input time is shifted by half its exposure before the
     conversion, so the result is the barycentric time at mid-exposure.
+    When ``ra_col_values`` and ``dec_col_values`` are given, the target
+    direction is read per row from those sequences (degrees, ICRS) instead
+    of the fixed ``ra_deg``/``dec_deg``.
     Returns (bjd_times, input_times) as Astropy Time objects.
     """
     # Validate everything here as well as in the CLI, so direct library
@@ -194,7 +254,15 @@ def to_bjd_tdb(values, fmt, scale, ra_deg, dec_deg, location,
     if scale not in SCALES:
         raise BjdError(f"scale {scale!r} is not one of {SCALES}: state the "
                        "time scale explicitly (utc, tt, tai or tdb).")
-    validate_target(ra_deg, dec_deg)
+    per_row_target = (ra_col_values is not None
+                      or dec_col_values is not None)
+    if per_row_target:
+        if ra_col_values is None or dec_col_values is None:
+            raise BjdError("--ra-col and --dec-col must be given together: "
+                           "provide both per-row coordinate columns, or "
+                           "neither.")
+    else:
+        validate_target(ra_deg, dec_deg)
     # Masked (missing) elements must be refused before float() touches
     # them: float(masked) leaks a UserWarning to stderr on the way to
     # the (correct) non-finite error below.
@@ -256,8 +324,18 @@ def to_bjd_tdb(values, fmt, scale, ra_deg, dec_deg, location,
         # light-travel time is evaluated at the mid-exposure instant.
         times = times + (exposure / 2.0) * u.s
 
-    target = SkyCoord(ra=float(ra_deg) * u.deg, dec=float(dec_deg) * u.deg,
-                      frame="icrs")
+    if per_row_target:
+        ra_rows, dec_rows = validate_row_targets(ra_col_values,
+                                                 dec_col_values)
+        if ra_rows.size != len(times):
+            raise BjdError("the target coordinate columns have a different "
+                           "number of rows than the time column; they must "
+                           "match.")
+        target = SkyCoord(ra=ra_rows * u.deg, dec=dec_rows * u.deg,
+                          frame="icrs")
+    else:
+        target = SkyCoord(ra=float(ra_deg) * u.deg, dec=float(dec_deg) * u.deg,
+                          frame="icrs")
     ltt = times.light_travel_time(target, location=location,
                                   ephemeris=EPHEMERIS)
     bjd = times.tdb + ltt

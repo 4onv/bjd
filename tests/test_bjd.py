@@ -393,6 +393,167 @@ class MidExposureTests(unittest.TestCase):
         self.assertAlmostEqual(got, float(raw.jd[0]), places=8)
 
 
+class TargetColumnTests(unittest.TestCase):
+    """--ra-col and --dec-col read the target coordinates per row."""
+
+    def _convert(self, src, out, *extra):
+        return run_cli("convert", str(src), "--time-col", "jd_utc",
+                       "--format", "jd", "--scale", "utc",
+                       "--site", PARANAL, "--out", str(out), *extra)
+
+    def test_two_targets_match_separate_runs(self):
+        # The issue's Done-when: a two-row table with different targets in
+        # each row gives the same results as two single-target runs.
+        cases = ((2460000.5, RA, DEC), (2460000.51, 150.0, 20.0))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            both = tmp / "both.csv"
+            both.write_text(
+                "jd_utc,ra_deg,dec_deg\n"
+                + "".join(f"{jd},{ra},{dec}\n" for jd, ra, dec in cases))
+            out = tmp / "both_out.csv"
+            proc = self._convert(both, out, "--ra-col", "ra_deg",
+                                 "--dec-col", "dec_deg")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("per-row from columns 'ra_deg' / 'dec_deg'",
+                          proc.stdout)
+            got = [float(v) for v in Table.read(out)["bjd_tdb"]]
+            expected = []
+            for index, (jd, ra, dec) in enumerate(cases):
+                single = tmp / f"row_{index}.csv"
+                single.write_text(f"jd_utc\n{jd}\n")
+                single_out = tmp / f"row_{index}_out.csv"
+                proc_single = self._convert(
+                    single, single_out, "--ra", str(ra), "--dec", str(dec))
+                self.assertEqual(proc_single.returncode, 0,
+                                 proc_single.stderr)
+                expected.append(float(Table.read(single_out)["bjd_tdb"][0]))
+        for from_columns, from_single in zip(got, expected):
+            diff_s = abs(from_columns - from_single) * 86400.0
+            self.assertLess(diff_s, 0.001)
+
+    def test_constant_columns_match_global_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "t.csv"
+            src.write_text("jd_utc,ra_deg,dec_deg\n"
+                           f"2460000.5,{RA},{DEC}\n"
+                           f"2460000.51,{RA},{DEC}\n")
+            flagged = tmp / "flagged.csv"
+            columns = tmp / "columns.csv"
+            proc_flags = self._convert(src, flagged, "--ra", str(RA),
+                                       "--dec", str(DEC))
+            proc_cols = self._convert(src, columns, "--ra-col", "ra_deg",
+                                      "--dec-col", "dec_deg")
+            self.assertEqual(proc_flags.returncode, 0, proc_flags.stderr)
+            self.assertEqual(proc_cols.returncode, 0, proc_cols.stderr)
+            flag_values = list(Table.read(flagged)["bjd_tdb"])
+            col_values = list(Table.read(columns)["bjd_tdb"])
+        self.assertEqual(len(flag_values), len(col_values))
+        for from_columns, from_flags in zip(col_values, flag_values):
+            self.assertAlmostEqual(float(from_columns), float(from_flags),
+                                   places=8)
+
+    def test_one_flag_alone_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "t.csv"
+            src.write_text("jd_utc,ra_deg,dec_deg\n"
+                           f"2460000.5,{RA},{DEC}\n")
+            for extra in (("--ra-col", "ra_deg"), ("--dec-col", "dec_deg")):
+                proc = self._convert(src, tmp / "out.csv", *extra)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("--ra-col and --dec-col", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertFalse((tmp / "out.csv").exists())
+
+    def test_missing_coordinate_names_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "t.csv"
+            src.write_text("jd_utc,ra_deg,dec_deg\n"
+                           f"2460000.5,{RA},{DEC}\n"
+                           "2460000.51,,20.0\n")
+            proc = self._convert(src, tmp / "out.csv", "--ra-col", "ra_deg",
+                                 "--dec-col", "dec_deg")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("row 2", proc.stderr)
+        self.assertIn("RA", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_non_numeric_coordinate_names_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "t.csv"
+            src.write_text("jd_utc,ra_deg,dec_deg\n"
+                           f"2460000.5,{RA},{DEC}\n"
+                           "2460000.51,150.0,abc\n")
+            proc = self._convert(src, tmp / "out.csv", "--ra-col", "ra_deg",
+                                 "--dec-col", "dec_deg")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("row 2", proc.stderr)
+        self.assertIn("non-numeric Dec", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_out_of_range_coordinate_names_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "t.csv"
+            src.write_text("jd_utc,ra_deg,dec_deg\n"
+                           f"2460000.5,{RA},{DEC}\n"
+                           "2460000.51,400.0,20.0\n")
+            proc = self._convert(src, tmp / "out.csv", "--ra-col", "ra_deg",
+                                 "--dec-col", "dec_deg")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("row 2", proc.stderr)
+        self.assertIn("outside", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_unknown_coordinate_column_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "t.csv"
+            src.write_text(f"jd_utc\n2460000.5\n")
+            proc = self._convert(src, tmp / "out.csv", "--ra-col", "ra_deg",
+                                 "--dec-col", "dec_deg")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--ra-col column 'ra_deg' not found", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_without_flags_output_unchanged(self):
+        # A table that carries coordinate columns but no flags still uses
+        # --ra/--dec, exactly as before.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "t.csv"
+            src.write_text("jd_utc,ra_deg,dec_deg\n"
+                           "2460000.5,150.0,20.0\n")
+            out = tmp / "out.csv"
+            proc = self._convert(src, out, "--ra", str(RA), "--dec", str(DEC))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = float(Table.read(out)["bjd_tdb"][0])
+        location = core.parse_site(PARANAL)
+        raw, _ = core.to_bjd_tdb([2460000.5], "jd", "utc", RA, DEC, location)
+        self.assertAlmostEqual(got, float(raw.jd[0]), places=8)
+
+    def test_library_api_per_row_targets(self):
+        location = core.parse_site(PARANAL)
+        jd = [2460000.5, 2460000.51]
+        bjd, _ = core.to_bjd_tdb(jd, "jd", "utc", None, None, location,
+                                 ra_col_values=[RA, 150.0],
+                                 dec_col_values=[DEC, 20.0])
+        first, _ = core.to_bjd_tdb([jd[0]], "jd", "utc", RA, DEC, location)
+        second, _ = core.to_bjd_tdb([jd[1]], "jd", "utc", 150.0, 20.0,
+                                    location)
+        self.assertAlmostEqual(float(bjd.jd[0]), float(first.jd[0]),
+                               places=8)
+        self.assertAlmostEqual(float(bjd.jd[1]), float(second.jd[0]),
+                               places=8)
+        with self.assertRaises(core.BjdError):
+            core.to_bjd_tdb(jd, "jd", "utc", None, None, location,
+                            ra_col_values=[RA, 150.0])
+
+
 class ExampleTests(unittest.TestCase):
     """The committed FITS example answers the same as the CSV walkthrough."""
 
