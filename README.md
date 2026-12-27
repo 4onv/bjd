@@ -48,6 +48,17 @@ jd_utc,exposure_s,note,bjd_tdb
 ...
 ```
 
+The site is half of the correction. The same command for Mauna Kea instead
+of Paranal:
+
+```console
+$ bjd convert examples/times.csv --time-col jd_utc --format jd --scale utc --ra 84.291188 --dec -20.273999 --site "19.8261,-155.4731,4213" --out times_bjd_maunakea.csv
+```
+
+gives the same five rows and input columns, but each `bjd_tdb` value is
+about 0.02 s smaller, because the light-travel correction depends on where on
+Earth the times were taken.
+
 If the `jd_utc` column holds exposure *start* times and the table has an
 exposure column in seconds, add `--mid-exposure exposure_s` to convert the
 mid-exposure instants instead:
