@@ -130,7 +130,8 @@ scoop install bjd
 
 ```
 bjd convert FILE --time-col COL --format jd|mjd|iso --scale utc|tt|tai|tdb
-            --ra DEG --dec DEG --site "lat,lon,height_m" [--out FILE]
+            (--ra DEG --dec DEG | --ra-col COL --dec-col COL)
+            --site "lat,lon,height_m" [--out FILE]
 bjd check
 ```
 
@@ -147,6 +148,12 @@ bjd check
 - `--ra`, `--dec` — target coordinates in degrees, ICRS. The barycentric
   correction is a projection onto the target direction, so there is no
   sensible default.
+- `--ra-col`, `--dec-col` — names of table columns holding the target
+  coordinates in degrees, ICRS, one pair per row. Give both flags
+  together; when they are given, `--ra` and `--dec` are not used, and
+  each row is converted for its own target. Giving only one of the two
+  flags is an error. A row whose coordinate is missing, non-numeric or
+  out of range is refused with a clear error naming the row.
 - `--site` — the observatory as `"lat,lon,height_m"` (degrees, degrees,
   metres; height optional). Named observatories are deliberately **not**
   accepted: Astropy's site registry is a network download, and this tool
@@ -190,9 +197,15 @@ your input readings, so it includes the scale offset (e.g. TDB−UTC ≈
   If you are doing sub-second transit timing for publication, cross-check
   critical epochs against a JPL-ephemeris tool such as
   [barycorrpy](https://github.com/shbhuk/barycorrpy).
-- **One target, one site per run.** A table is assumed to be observations
-  of a single target from a single observatory — true for essentially
-  all transit follow-up tables. Mixed-target tables need one run each.
+- **One target per run unless you pass `--ra-col` and `--dec-col`.** By
+  default a table is assumed to be observations of a single target from
+  a single observatory — true for essentially all transit follow-up
+  tables. Mixed-target tables need either one run per target or the
+  `--ra-col COLUMN --dec-col COLUMN` pair, which reads each row's target
+  from the table (the two flags go together; `--ra` and `--dec` are then
+  unused, and a row with a missing, non-numeric or out-of-range
+  coordinate is refused with its row number). One site per run still
+  applies.
 - **Mid-exposure times use `--mid-exposure`.** If your column holds
   exposure *start* times and the table has a per-row exposure column in
   seconds, pass `--mid-exposure COLUMN` and `bjd` shifts each time by
@@ -224,14 +237,17 @@ your input readings, so it includes the scale offset (e.g. TDB−UTC ≈
 $ python3 run_tests.py
 ```
 
-26 tests (stdlib `unittest`): the pinned known-value case, both refusal
+42 tests (stdlib `unittest`): the pinned known-value case, both refusal
 rules, JD/MJD/ISO/TT input paths, CSV and FITS round trips, the `check`
 subcommand, adversarial inputs (empty file, missing column,
 malformed site, site name, impossible latitude) — all of which must fail
 with clean one-line errors, never tracebacks — plus the regression
 tests from the 2026-11-17 adversarial review in `REVIEW.md` (non-finite
 or implausible site height, ISO `T` separator, BOM-prefixed CSV,
-`--out` equal to the input, one-line corrupt-file errors).
+`--out` equal to the input, one-line corrupt-file errors), the
+`--mid-exposure` and `--ra-col`/`--dec-col` per-row options (including
+rows that match separate single-target runs and clean errors naming a
+bad row), and the FITS worked example matching the CSV walkthrough.
 
 ## Use with an AI agent
 

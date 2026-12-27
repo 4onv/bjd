@@ -40,6 +40,11 @@ bjd convert times.csv --time-col jd_utc --format jd --scale utc --ra 84.291188 -
 - `--ra`, `--dec` are the target coordinates in degrees (ICRS); there is
   no default, because the correction is a projection onto the target
   direction.
+- `--ra-col`, `--dec-col` name per-row coordinate columns in degrees
+  (ICRS) instead of `--ra`/`--dec`; give both or neither. When given,
+  `--ra`/`--dec` are unused and each row uses its own target. A row
+  whose coordinate is missing, non-numeric or out of range is refused
+  with an error naming the row.
 - `--site` is the observatory as `"lat,lon,height_m"` — latitude first.
   Named observatories are not accepted; give coordinates.
 - `--mid-exposure` names a per-row exposure-time column in seconds; each
@@ -71,8 +76,8 @@ output should be used.
 - Built-in ephemeris precision: the light-travel time is accurate to well
   under 0.1 s. For sub-second transit timing for publication, cross-check
   critical epochs against a JPL-ephemeris tool such as barycorrpy.
-- One target and one site per run; a mixed-target table needs one run per
-  target.
+- One target per run unless `--ra-col` and `--dec-col` are given; one
+  site per run. A mixed-target table otherwise needs one run per target.
 - Mid-exposure times use `--mid-exposure`: if the column holds
   exposure-start times and the table has a per-row exposure column in
   seconds, the flag shifts each time by half its exposure before

@@ -2,7 +2,8 @@
 
 Subcommands:
   bjd convert FILE --time-col COL --format jd|mjd|iso --scale utc|tt|tai|tdb
-              --ra DEG --dec DEG --site "lat,lon,height_m"
+              (--ra DEG --dec DEG | --ra-col COL --dec-col COL)
+              --site "lat,lon,height_m"
               [--mid-exposure COL] [--out FILE]
   bjd check   -- verify the converter against a built-in known value
 
@@ -57,10 +58,20 @@ def build_parser():
     conv.add_argument("--scale", default=None, choices=core.SCALES,
                       help="time scale of the time column: utc, tt, tai "
                            "or tdb (required -- never guessed)")
-    conv.add_argument("--ra", type=float, required=True,
-                      help="target right ascension, degrees (ICRS)")
-    conv.add_argument("--dec", type=float, required=True,
-                      help="target declination, degrees (ICRS)")
+    conv.add_argument("--ra", type=float, default=None,
+                      help="target right ascension, degrees (ICRS); "
+                           "required unless --ra-col and --dec-col are used")
+    conv.add_argument("--dec", type=float, default=None,
+                      help="target declination, degrees (ICRS); "
+                           "required unless --ra-col and --dec-col are used")
+    conv.add_argument("--ra-col", default=None, metavar="COLUMN",
+                      help="name of a per-row right-ascension column in "
+                           "degrees (ICRS); give together with --dec-col "
+                           "instead of --ra/--dec")
+    conv.add_argument("--dec-col", default=None, metavar="COLUMN",
+                      help="name of a per-row declination column in degrees "
+                           "(ICRS); give together with --ra-col instead of "
+                           "--ra/--dec")
     conv.add_argument("--site", required=True,
                         help='observatory as "lat,lon,height_m" '
                              '(e.g. "-24.6272,-70.4042,2635" for Paranal)')
@@ -114,7 +125,15 @@ def cmd_convert(args):
         print(REFUSAL_SCALE, file=sys.stderr)
         return 2
 
-    core.validate_target(args.ra, args.dec)
+    use_target_columns = (args.ra_col is not None
+                          or args.dec_col is not None)
+    if use_target_columns:
+        if args.ra_col is None or args.dec_col is None:
+            raise BjdError("--ra-col and --dec-col must be given together: "
+                           "give both to read target coordinates from the "
+                           "table, or neither to use --ra and --dec.")
+    else:
+        core.validate_target(args.ra, args.dec)
     location = core.parse_site(args.site)
     table = _read_table(args.file)
 
@@ -127,6 +146,17 @@ def cmd_convert(args):
                        "refusing to overwrite it. Rename or remove it "
                        "first.")
 
+    ra_col_values = dec_col_values = None
+    if use_target_columns:
+        for flag, column in (("--ra-col", args.ra_col),
+                             ("--dec-col", args.dec_col)):
+            if column not in table.colnames:
+                raise BjdError(f"{flag} column '{column}' not found in "
+                               f"{args.file}. Available columns: "
+                               + ", ".join(table.colnames))
+        ra_col_values = table[args.ra_col]
+        dec_col_values = table[args.dec_col]
+
     exposure = None
     if args.mid_exposure is not None:
         if args.mid_exposure not in table.colnames:
@@ -137,7 +167,9 @@ def cmd_convert(args):
 
     bjd, times = core.to_bjd_tdb(table[args.time_col], args.format,
                                  args.scale, args.ra, args.dec, location,
-                                 mid_exposure_s=exposure)
+                                 mid_exposure_s=exposure,
+                                 ra_col_values=ra_col_values,
+                                 dec_col_values=dec_col_values)
     table["bjd_tdb"] = bjd.jd
 
     if args.out:
@@ -183,7 +215,11 @@ def cmd_convert(args):
     if args.mid_exposure is not None:
         print(f"  mid-exposure: column '{args.mid_exposure}' "
               "(half applied before conversion)")
-    print(f"  target      : RA {args.ra} deg, Dec {args.dec} deg (ICRS)")
+    if use_target_columns:
+        print(f"  target      : per-row from columns '{args.ra_col}' / "
+              f"'{args.dec_col}' (ICRS)")
+    else:
+        print(f"  target      : RA {args.ra} deg, Dec {args.dec} deg (ICRS)")
     print(f"  site        : lat {lat:.6f}, lon {lon:.6f}, "
           f"height {height:.0f} m")
     print(f"  median shift applied: {np.median(shift_s):+.2f} s "
