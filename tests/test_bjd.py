@@ -19,6 +19,7 @@ from astropy.table import Table  # noqa: E402
 from bjd import core  # noqa: E402
 
 PARANAL = "-24.6272,-70.4042,2635"
+MAUNA_KEA = "19.8261,-155.4731,4213"
 RA, DEC = core.KNOWN_RA, core.KNOWN_DEC
 
 
@@ -590,6 +591,29 @@ class ExampleTests(unittest.TestCase):
                                        fits_result["bjd_tdb"]):
             diff_s = abs(float(from_csv) - float(from_fits)) * 86400.0
             self.assertLess(diff_s, 0.05)
+
+    def test_other_site_changes_only_bjd_tdb(self):
+        # The README's Mauna Kea example: same table, only the site differs.
+        args = ("--time-col", "jd_utc", "--format", "jd", "--scale", "utc",
+                "--ra", "84.291188", "--dec", "-20.273999")
+        example = ROOT / "examples" / "times.csv"
+        source = Table.read(example)
+        with tempfile.TemporaryDirectory() as tmp:
+            results = []
+            for site in (PARANAL, MAUNA_KEA):
+                out = Path(tmp) / "out.csv"
+                proc = run_cli("convert", str(example), *args,
+                               "--site", site, "--out", str(out))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                results.append(Table.read(out))
+        paranal, mauna_kea = results
+        self.assertEqual(len(paranal), len(source))
+        self.assertEqual(len(mauna_kea), len(source))
+        for name in source.colnames:
+            self.assertEqual(list(paranal[name]), list(source[name]))
+            self.assertEqual(list(mauna_kea[name]), list(source[name]))
+        self.assertTrue(any(float(a) != float(b) for a, b in
+                            zip(paranal["bjd_tdb"], mauna_kea["bjd_tdb"])))
 
 
 if __name__ == "__main__":
